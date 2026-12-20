@@ -1,0 +1,24 @@
+{
+  "name": "uptime-pixel-play",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Пиксельная браузерная игра про хостинг: стойки, серверы, нагрузка и аптайм.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && npm run build:sim",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "server": "npm --prefix server start",
+    "test:server": "npm --prefix server test",
+    "build:sim": "vite build --config vite.sim.config.ts"
+  },
+  "dependencies": {
+    "@fontsource/press-start-2p": "^5.3.1",
+    "phaser": "^4.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vite": "^8.4.4"
+  }
+}

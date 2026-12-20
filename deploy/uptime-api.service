@@ -1,0 +1,27 @@
+[Unit]
+Description=Uptime Pixel Play — сервер рекордов
+After=network.target
+
+[Service]
+User=uptime
+WorkingDirectory=/opt/uptime-pixel-play/server
+Environment=NODE_ENV=production
+Environment=PORT=3001
+# Слушаем только localhost: снаружи сервер доступен лишь через nginx.
+Environment=HOST=127.0.0.1
+Environment=DB_PATH=/var/lib/uptime/uptime.db
+# IP игрока берём из заголовка X-Forwarded-For, который ставит nginx (для лимита попыток входа).
+Environment=TRUST_PROXY=1
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/index.js
+Restart=always
+RestartSec=3
+
+# Песочница: сервису можно писать только в каталог базы.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/uptime
+
+[Install]
+WantedBy=multi-user.target
