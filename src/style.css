@@ -4,6 +4,7 @@ body {
   height: 100%;
   background: #0b0d12;
   overflow: hidden;
+  overscroll-behavior: none;
 }
 
 #app {
@@ -13,6 +14,11 @@ body {
 
 canvas {
   image-rendering: pixelated;
+  /* Тапы по игре не должны прокручивать и масштабировать страницу. */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* ---------- Форма входа поверх холста (src/ui/AuthOverlay.ts) ---------- */

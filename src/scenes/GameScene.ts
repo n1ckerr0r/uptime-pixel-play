@@ -15,6 +15,7 @@ import {
 } from '../sim/Simulation';
 import { Laptop } from '../ui/Laptop';
 import { COOLER_H, COOLER_W, DESK_H, DESK_W, RACK_H, RACK_W, SERVER_H, SERVER_W, SLOT_STEP, SLOT_Y0 } from './BootScene';
+import { findPath } from '../game/path';
 
 interface Point {
   x: number;
@@ -291,13 +292,7 @@ export class GameScene extends Phaser.Scene {
     const keys = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE'];
     SHOP.forEach((id, i) => kb.on(`keydown-${keys[i]}`, () => !this.pauseMenu && this.select(id)));
     kb.on('keydown-E', () => !this.pauseMenu && this.interact());
-    kb.on('keydown-ESC', () => {
-      if (this.picker) this.closePicker();
-      else if (this.carrying) this.dropCarry('Клиент остался на месте');
-      else if (this.laptop.isOpen) this.laptop.close();
-      else if (this.placing) this.setPlacing(null);
-      else this.togglePause();
-    });
+    kb.on('keydown-ESC', () => this.escape());
     kb.on('keydown-SPACE', () => !this.pauseMenu && this.setSpeed(this.speed === 0 ? 1 : 0));
     kb.on('keydown-UP', () => this.movePause(-1));
     kb.on('keydown-DOWN', () => this.movePause(1));
@@ -310,7 +305,7 @@ export class GameScene extends Phaser.Scene {
     });
 
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => this.updatePlacement(p));
-    this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.onScenePointerDown(p));
+    this.input.on('pointerdown', (p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => this.onScenePointerDown(p, over));
     // Клик мимо списка клиентов закрывает его.
     this.input.on('pointerdown', (_p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) => {
       if (_p.downTime === this.pickerOpenedBy) return;
@@ -322,7 +317,7 @@ export class GameScene extends Phaser.Scene {
       this.log(`С возвращением! День ${this.sim.day}`, 'info');
     } else {
       this.log('Подойди к столу: там почта', 'mail');
-      this.log('WASD/стрелки — ходить, E — действие', 'info');
+      this.log('Клик/тап или WASD — ходить, E — действие', 'info');
     }
   }
 
@@ -367,6 +362,15 @@ export class GameScene extends Phaser.Scene {
     if (this.sim.gameOver) return;
     const data: SaveData = { sim: this.sim.toState(), player: { x: this.player.x, y: this.player.y } };
     saveGame(data);
+  }
+
+  /** Esc (или кнопка «меню»): закрыть то, что открыто, иначе пауза. */
+  private escape() {
+    if (this.picker) this.closePicker();
+    else if (this.carrying) this.dropCarry('Клиент остался на месте');
+    else if (this.laptop.isOpen) this.laptop.close();
+    else if (this.placing) this.setPlacing(null);
+    else this.togglePause();
   }
 
   private togglePause() {
@@ -648,8 +652,13 @@ export class GameScene extends Phaser.Scene {
         this.hideTooltip();
       });
       img.on('pointerdown', (p: Phaser.Input.Pointer) => {
-        if (this.placing || !p.rightButtonDown()) return;
-        if (!this.isNear('cooler', ci)) {
+        if (this.placing || this.laptop.isOpen || this.sim.gameOver) return;
+        if (!p.rightButtonDown()) {
+          // Клик/тап: подойти и почистить фильтр.
+          if (!this.player.busy) this.walkToObject('cooler', ci, () => this.startClean(ci));
+          return;
+        }
+        if (!this.reachable('cooler', ci)) {
           this.floatText(p.worldX, p.worldY, 'Подойди ближе', COLORS.dim);
           return;
         }
@@ -809,11 +818,7 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (n.kind === 'cooler') {
-      const index = n.index;
-      this.player.startWork(BALANCE.cleanSec, 'чищу', () => {
-        this.sim.cleanCooler(index);
-        this.log('Фильтр кондиционера чистый', 'info');
-      });
+      this.startClean(n.index);
       return;
     }
     const rack = this.sim.racks[n.index];
@@ -824,6 +829,86 @@ export class GameScene extends Phaser.Scene {
     }
     const free = rack.findIndex((s) => !s);
     if (free >= 0) this.startInstall(n.index, free, this.player.x, this.player.y - 50);
+  }
+
+  private startClean(index: number) {
+    if (this.player.busy || this.sim.gameOver) return;
+    this.player.startWork(BALANCE.cleanSec, 'чищу', () => {
+      this.sim.cleanCooler(index);
+      this.log('Фильтр кондиционера чистый', 'info');
+    });
+  }
+
+  // ---------- Ход по клику/тапу ----------
+
+  /** Расстояние от точки до «следа» объекта — та же мерка, что у подсветки «рядом». */
+  private distTo(kind: Kind, index: number, x = this.player.x, y = this.player.y) {
+    const f = footRect(kind, this.posOf(kind, index));
+    const dx = Math.max(f.x - x, 0, x - (f.x + f.w));
+    const dy = Math.max(f.y - y, 0, y - 6 - (f.y + f.h));
+    return Math.hypot(dx, dy);
+  }
+
+  /** Дотягивается ли персонаж до объекта отсюда. */
+  private reachable(kind: Kind, index: number) {
+    return this.distTo(kind, index) <= BALANCE.reach;
+  }
+
+  private pathOptions() {
+    return {
+      canStand: (x: number, y: number) => this.canStand(x, y),
+      bounds: { x0: ROOM.x + 12, y0: ROOM.y + 30, x1: this.roomRight() - 12, y1: ROOM.y + ROOM.h - 2 },
+    };
+  }
+
+  /** Идти в точку комнаты (если в неё не встать — к ближайшему месту рядом). */
+  private walkToPoint(x: number, y: number) {
+    const path = findPath({ x: this.player.x, y: this.player.y }, { x, y }, this.pathOptions());
+    if (!path) {
+      this.floatText(x, y, 'Туда не пройти', COLORS.dim);
+      return;
+    }
+    this.walkMark(path.length ? path[path.length - 1].x : x, path.length ? path[path.length - 1].y : y);
+    this.player.walk(path);
+  }
+
+  /** Подойти к объекту и, если дотянулись, сделать дело. */
+  private walkToObject(kind: Kind, index: number, then?: () => void) {
+    if (this.reachable(kind, index)) {
+      this.player.stopWalking();
+      then?.();
+      return;
+    }
+    const f = footRect(kind, this.posOf(kind, index));
+    const target = { x: f.x + f.w / 2, y: Math.min(f.y + f.h + 10, ROOM.y + ROOM.h - 4) };
+    const path = findPath({ x: this.player.x, y: this.player.y }, target, {
+      ...this.pathOptions(),
+      isGoal: (x, y) => this.distTo(kind, index, x, y) <= BALANCE.reach - 4,
+    });
+    if (!path) {
+      this.floatText(target.x, target.y - 20, 'Не подойти', COLORS.dim);
+      return;
+    }
+    if (path.length) this.walkMark(path[path.length - 1].x, path[path.length - 1].y);
+    this.player.walk(path, () => {
+      if (this.reachable(kind, index)) then?.();
+    });
+  }
+
+  /** Отметка на полу: куда идёт персонаж. */
+  private walkMark(x: number, y: number) {
+    const m = this.add.ellipse(x, y - 2, 18, 8).setStrokeStyle(2, 0x7cf0ff).setDepth(1.9);
+    this.tweens.add({ targets: m, scaleX: 1.6, scaleY: 1.6, alpha: 0, duration: 450, onComplete: () => m.destroy() });
+  }
+
+  /** Что стоит в этой точке комнаты (для клика по столу, стойке, стене). */
+  private objectAt(x: number, y: number): Near | null {
+    const inside = (r: Rect) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+    for (let i = 0; i < this.sim.racks.length; i++) if (inside(objRect('rack', this.sim.rackPos[i]))) return { kind: 'rack', index: i };
+    for (let i = 0; i < this.sim.coolers.length; i++) if (inside(objRect('cooler', this.sim.coolers[i].pos))) return { kind: 'cooler', index: i };
+    if (inside(objRect('desk', DESK))) return { kind: 'desk', index: 0 };
+    if (this.sim.roomTier === 0 && x >= WALL_X - 4) return { kind: 'wall', index: 0 };
+    return null;
   }
 
   private startInstall(ri: number, si: number, fx: number, fy: number) {
@@ -916,11 +1001,13 @@ export class GameScene extends Phaser.Scene {
 
   private onSlotClick(p: Phaser.Input.Pointer, ri: number, si: number) {
     if (this.placing || this.laptop.isOpen || this.sim.gameOver) return;
-    if (!this.isNear('rack', ri)) {
-      this.floatText(p.worldX, p.worldY, 'Подойди к стойке', COLORS.dim);
+    if (this.player.busy) return;
+    if (!this.reachable('rack', ri)) {
+      // Далеко: подойти. Левый клик/тап выполнится по прибытии, правый (снять сервер) — нет.
+      const left = !p.rightButtonDown();
+      this.walkToObject('rack', ri, left ? () => this.onSlotClick(p, ri, si) : undefined);
       return;
     }
-    if (this.player.busy) return;
     const server = this.sim.racks[ri][si];
 
     if (p.rightButtonDown()) {
@@ -1207,6 +1294,26 @@ export class GameScene extends Phaser.Scene {
     return kind === 'rack' ? BALANCE.rackCost : BALANCE.coolerCost;
   }
 
+  /** Клик/тап по полу — идти туда; по столу, стойке или стене — подойти к ним. */
+  private tapToWalk(p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[]) {
+    if (p.rightButtonDown() || over.length > 0) return; // кнопки, слоты и кондиционеры обрабатывают себя сами
+    if (this.laptop.isOpen || this.pauseMenu || this.picker || this.sim.gameOver || this.player.busy) return;
+    if (p.worldY >= PANEL_Y || p.worldX < ROOM.x || p.worldY < HUD_H) return;
+    const hit = this.objectAt(p.worldX, p.worldY);
+    if (hit?.kind === 'desk') {
+      this.walkToObject('desk', 0, () => {
+        this.hideTooltip();
+        this.laptop.open();
+      });
+      return;
+    }
+    if (hit) {
+      this.walkToObject(hit.kind, hit.index);
+      return;
+    }
+    this.walkToPoint(p.worldX, p.worldY);
+  }
+
   private updatePlacement(p: Phaser.Input.Pointer) {
     if (!this.placing) return;
     const kind = this.placing;
@@ -1234,8 +1341,12 @@ export class GameScene extends Phaser.Scene {
     );
   }
 
-  private onScenePointerDown(p: Phaser.Input.Pointer) {
-    if (!this.placing || this.sim.gameOver) return;
+  private onScenePointerDown(p: Phaser.Input.Pointer, over: Phaser.GameObjects.GameObject[] = []) {
+    if (!this.placing) {
+      this.tapToWalk(p, over);
+      return;
+    }
+    if (this.sim.gameOver) return;
     if (p.rightButtonDown()) {
       this.setPlacing(null);
       return;
@@ -1529,8 +1640,15 @@ export class GameScene extends Phaser.Scene {
       b.on('pointerdown', () => this.setSpeed(sp));
       this.speedButtons.push({ speed: sp, text: b });
     });
-    this.text(552, PANEL_Y + 38, 'E действие', 8, COLORS.faint).setDepth(10);
-    this.text(552, PANEL_Y + 52, 'Esc меню', 8, COLORS.faint).setDepth(10);
+    // На телефоне клавиатуры нет: эти подсказки — ещё и кнопки.
+    const hintBtn = (y: number, label: string, fn: () => void) => {
+      const t = this.text(552, y, label, 8, COLORS.faint).setDepth(10).setPadding(2, 2, 2, 2).setInteractive({ useHandCursor: true });
+      t.on('pointerdown', fn);
+      t.on('pointerover', () => t.setColor(COLORS.text));
+      t.on('pointerout', () => t.setColor(COLORS.faint));
+    };
+    hintBtn(PANEL_Y + 36, 'E действие', () => !this.pauseMenu && this.interact());
+    hintBtn(PANEL_Y + 52, 'Esc меню', () => this.escape());
 
     for (let i = 0; i < 4; i++) {
       this.logText.push(this.text(704, PANEL_Y + 10 + i * 16, '', 8, COLORS.dim).setDepth(10));

@@ -1,6 +1,7 @@
-// Персонаж под управлением игрока: ходит на WASD или стрелках и делает работу руками.
+// Персонаж под управлением игрока: ходит на WASD/стрелках или по клику/тапу и делает работу руками.
 import Phaser from 'phaser';
 import { BALANCE, FONT, PX } from '../config';
+import type { Pt } from '../game/path';
 
 export class Player {
   readonly sprite: Phaser.GameObjects.Image;
@@ -12,6 +13,9 @@ export class Player {
   private onWorkDone: (() => void) | null = null;
   private animT = 0;
   private moving = false;
+  /** Маршрут для хода по клику/тапу и что сделать по прибытии */
+  private path: Pt[] = [];
+  private onArrive: (() => void) | null = null;
 
   constructor(
     private scene: Phaser.Scene,
@@ -37,6 +41,29 @@ export class Player {
 
   get y() {
     return this.sprite.y;
+  }
+
+  /** Идти по точкам маршрута; по прибытии вызвать onArrive. Клавиши перебивают маршрут. */
+  walk(path: Pt[], onArrive?: () => void) {
+    this.path = path;
+    this.onArrive = onArrive ?? null;
+    if (path.length === 0) this.arrive();
+  }
+
+  stopWalking() {
+    this.path = [];
+    this.onArrive = null;
+  }
+
+  get walking(): boolean {
+    return this.path.length > 0;
+  }
+
+  private arrive() {
+    const cb = this.onArrive;
+    this.path = [];
+    this.onArrive = null;
+    cb?.();
   }
 
   get busy(): boolean {
@@ -74,6 +101,29 @@ export class Player {
       const k = this.keys;
       let dx = (k.D.isDown || k.RIGHT.isDown ? 1 : 0) - (k.A.isDown || k.LEFT.isDown ? 1 : 0);
       let dy = (k.S.isDown || k.DOWN.isDown ? 1 : 0) - (k.W.isDown || k.UP.isDown ? 1 : 0);
+      if (dx || dy) this.stopWalking();
+      else if (this.path.length > 0) {
+        // Ход по маршруту: к следующей точке с той же скоростью.
+        const t = this.path[0];
+        const ddx = t.x - this.sprite.x;
+        const ddy = t.y - this.sprite.y;
+        const dist = Math.hypot(ddx, ddy);
+        const step = BALANCE.playerSpeed * realDt;
+        if (dist <= step) {
+          if (this.canStand(t.x, t.y)) this.sprite.setPosition(t.x, t.y);
+          this.path.shift();
+          if (this.path.length === 0) this.arrive();
+        } else {
+          const nx = this.sprite.x + (ddx / dist) * step;
+          const ny = this.sprite.y + (ddy / dist) * step;
+          if (this.canStand(nx, ny)) this.sprite.setPosition(nx, ny);
+          else if (this.canStand(nx, this.sprite.y)) this.sprite.x = nx;
+          else if (this.canStand(this.sprite.x, ny)) this.sprite.y = ny;
+          else this.stopWalking(); // путь перегородили (поставили стойку) — стоим
+          if (ddx !== 0) this.sprite.setFlipX(ddx < 0);
+        }
+        this.moving = true;
+      }
       if (dx || dy) {
         const len = Math.hypot(dx, dy);
         dx /= len;
